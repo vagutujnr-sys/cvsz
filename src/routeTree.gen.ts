@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AboutRouteImport } from './routes/about'
+import { Route as CartRouteImport } from './routes/cart'
 import { Route as ComplaintsRouteImport } from './routes/complaints'
 import { Route as ContactRouteImport } from './routes/contact'
 import { Route as FaqRouteImport } from './routes/faq'
@@ -23,6 +24,7 @@ import { Route as VetAccountRouteImport } from './routes/vet-account'
 import { Route as VetRegistrationRouteImport } from './routes/vet-registration'
 import { Route as NewsIndexRouteImport } from './routes/news.index'
 import { Route as NewsSlugRouteImport } from './routes/news.$slug'
+import { Route as ApiPaynowItnRouteImport } from './routes/api/paynow/itn'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -32,6 +34,11 @@ const IndexRoute = IndexRouteImport.update({
 const AboutRoute = AboutRouteImport.update({
   id: '/about',
   path: '/about',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CartRoute = CartRouteImport.update({
+  id: '/cart',
+  path: '/cart',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ComplaintsRoute = ComplaintsRouteImport.update({
@@ -94,10 +101,16 @@ const NewsSlugRoute = NewsSlugRouteImport.update({
   path: '/$slug',
   getParentRoute: () => NewsRoute,
 } as any)
+const ApiPaynowItnRoute = ApiPaynowItnRouteImport.update({
+  id: '/api/paynow/itn',
+  path: '/api/paynow/itn',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
+  '/cart': typeof CartRoute
   '/complaints': typeof ComplaintsRoute
   '/contact': typeof ContactRoute
   '/faq': typeof FaqRoute
@@ -110,10 +123,12 @@ export interface FileRoutesByFullPath {
   '/vet-registration': typeof VetRegistrationRoute
   '/news/$slug': typeof NewsSlugRoute
   '/news/': typeof NewsIndexRoute
+  '/api/paynow/itn': typeof ApiPaynowItnRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
+  '/cart': typeof CartRoute
   '/complaints': typeof ComplaintsRoute
   '/contact': typeof ContactRoute
   '/faq': typeof FaqRoute
@@ -125,11 +140,13 @@ export interface FileRoutesByTo {
   '/vet-registration': typeof VetRegistrationRoute
   '/news/$slug': typeof NewsSlugRoute
   '/news': typeof NewsIndexRoute
+  '/api/paynow/itn': typeof ApiPaynowItnRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/about': typeof AboutRoute
+  '/cart': typeof CartRoute
   '/complaints': typeof ComplaintsRoute
   '/contact': typeof ContactRoute
   '/faq': typeof FaqRoute
@@ -142,12 +159,14 @@ export interface FileRoutesById {
   '/vet-registration': typeof VetRegistrationRoute
   '/news/$slug': typeof NewsSlugRoute
   '/news/': typeof NewsIndexRoute
+  '/api/paynow/itn': typeof ApiPaynowItnRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
     | '/about'
+    | '/cart'
     | '/complaints'
     | '/contact'
     | '/faq'
@@ -160,10 +179,12 @@ export interface FileRouteTypes {
     | '/vet-registration'
     | '/news/$slug'
     | '/news/'
+    | '/api/paynow/itn'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/about'
+    | '/cart'
     | '/complaints'
     | '/contact'
     | '/faq'
@@ -175,10 +196,12 @@ export interface FileRouteTypes {
     | '/vet-registration'
     | '/news/$slug'
     | '/news'
+    | '/api/paynow/itn'
   id:
     | '__root__'
     | '/'
     | '/about'
+    | '/cart'
     | '/complaints'
     | '/contact'
     | '/faq'
@@ -191,11 +214,13 @@ export interface FileRouteTypes {
     | '/vet-registration'
     | '/news/$slug'
     | '/news/'
+    | '/api/paynow/itn'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AboutRoute: typeof AboutRoute
+  CartRoute: typeof CartRoute
   ComplaintsRoute: typeof ComplaintsRoute
   ContactRoute: typeof ContactRoute
   FaqRoute: typeof FaqRoute
@@ -206,6 +231,7 @@ export interface RootRouteChildren {
   TermsOfUseRoute: typeof TermsOfUseRoute
   VetAccountRoute: typeof VetAccountRoute
   VetRegistrationRoute: typeof VetRegistrationRoute
+  ApiPaynowItnRoute: typeof ApiPaynowItnRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -222,6 +248,13 @@ declare module '@tanstack/react-router' {
       path: '/about'
       fullPath: '/about'
       preLoaderRoute: typeof AboutRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/cart': {
+      id: '/cart'
+      path: '/cart'
+      fullPath: '/cart'
+      preLoaderRoute: typeof CartRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/complaints': {
@@ -308,6 +341,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof NewsSlugRouteImport
       parentRoute: typeof NewsRoute
     }
+    '/api/paynow/itn': {
+      id: '/api/paynow/itn'
+      path: '/api/paynow/itn'
+      fullPath: '/api/paynow/itn'
+      preLoaderRoute: typeof ApiPaynowItnRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -326,6 +366,7 @@ const NewsRouteWithChildren = NewsRoute._addFileChildren(NewsRouteChildren)
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AboutRoute: AboutRoute,
+  CartRoute: CartRoute,
   ComplaintsRoute: ComplaintsRoute,
   ContactRoute: ContactRoute,
   FaqRoute: FaqRoute,
@@ -336,6 +377,7 @@ const rootRouteChildren: RootRouteChildren = {
   TermsOfUseRoute: TermsOfUseRoute,
   VetAccountRoute: VetAccountRoute,
   VetRegistrationRoute: VetRegistrationRoute,
+  ApiPaynowItnRoute: ApiPaynowItnRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

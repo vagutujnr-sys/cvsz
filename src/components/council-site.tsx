@@ -1,10 +1,11 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type FormEvent } from 'react';
-import { Link, useRouterState } from '@tanstack/react-router';
-import { ArrowRight, ChevronDown, Menu, LoaderCircle, Mail, Phone, Facebook, Linkedin, Twitter, MessageCircle, ShoppingCart, Trash2, Landmark } from 'lucide-react';
+import { createContext, useContext, useEffect, useRef, useState, useCallback, type ReactNode, type FormEvent } from 'react';
+import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
+import { ArrowRight, ChevronDown, Menu, LoaderCircle, Mail, Phone, Facebook, Linkedin, Twitter, MessageCircle, ShoppingCart } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import crest from "@/assets/cvsz-logo.png";
 import { articles, validateSurgeon, verificationUnavailable } from '@/lib/council';
+import { paymentServices, type PaymentServiceId } from '@/lib/payments';
 
 type ModalKind = 'verify' | 'contact' | 'complaint' | null;
 const ModalContext = createContext<(kind: ModalKind) => void>(() => {});
@@ -22,47 +23,71 @@ const secondaryNavigation = [
   { name: 'Terms of Use', to: '/terms-of-use' },
 ] as const;
 
-const paymentServices = [
-  { id: 'registration-fee', name: 'Registration fee', amount: 125 },
-  { id: 'certificate-of-registration', name: 'Certificate of registration', amount: 25 },
-  { id: 'annual-fee', name: 'Annual fee', amount: 150 },
-  { id: 'surgery-licencing-fee', name: 'Surgery licencing fee', amount: 250 },
-  { id: 'hospital-licensing-fees', name: 'Hospital Licensing fees', amount: 300 },
-  { id: 'letter-of-good-standing', name: 'Letter of Good Standing', amount: 75 },
-] as const;
-type PaymentServiceId = typeof paymentServices[number]['id'];
-type PaymentMethod = 'paynow' | 'bank-account';
 type PaymentCartContextValue = {
   cart: PaymentServiceId[];
   itemCount: number;
   subtotal: number;
+  persistenceError: string | null;
   addItem: (id: PaymentServiceId) => void;
   removeItem: (id: PaymentServiceId) => void;
-  openCart: () => void;
+  clearCart: () => void;
 };
 const PaymentCartContext = createContext<PaymentCartContextValue>({
   cart: [],
   itemCount: 0,
   subtotal: 0,
+  persistenceError: null,
   addItem: () => {},
   removeItem: () => {},
-  openCart: () => {},
+  clearCart: () => {},
 });
+
+export function usePaymentCart() {
+  return useContext(PaymentCartContext);
+}
 
 export function CouncilSite({ children }: { children: ReactNode }) {
   const [kind, setKind] = useState<ModalKind>(null);
   const [cart, setCart] = useState<PaymentServiceId[]>([]);
-  const [cartOpen, setCartOpen] = useState(false);
+  const [cartReady, setCartReady] = useState(false);
+  const [persistenceError, setPersistenceError] = useState<string | null>(null);
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem('cvsz-payment-cart');
+      if (saved) {
+        const parsed: unknown = JSON.parse(saved);
+        if (!Array.isArray(parsed)) throw new Error('Stored cart is not a list.');
+        const validItems = parsed.filter((id): id is PaymentServiceId =>
+          paymentServices.some(service => service.id === id),
+        );
+        setCart([...new Set(validItems)]);
+      }
+    } catch {
+      setPersistenceError('Your saved cart could not be loaded. You can continue by adding services again.');
+    } finally {
+      setCartReady(true);
+    }
+  }, []);
+  useEffect(() => {
+    if (!cartReady) return;
+    try {
+      window.localStorage.setItem('cvsz-payment-cart', JSON.stringify(cart));
+    } catch {
+      setPersistenceError('Your cart cannot be saved in this browser. Keep this page open while you check out.');
+    }
+  }, [cart, cartReady]);
+  const clearCart = useCallback(() => setCart([]), []);
   const subtotal = cart.reduce((total, id) => total + paymentServices.find(service => service.id === id)!.amount, 0);
   const paymentCart: PaymentCartContextValue = {
     cart,
     itemCount: cart.length,
     subtotal,
+    persistenceError,
     addItem: id => setCart(current => current.includes(id) ? current : [...current, id]),
     removeItem: id => setCart(current => current.filter(item => item !== id)),
-    openCart: () => setCartOpen(true),
+    clearCart,
   };
-  return <PaymentCartContext.Provider value={paymentCart}><ModalContext.Provider value={setKind}><Header />{children}<Footer /><CouncilModal kind={kind} onClose={() => setKind(null)} /><CartDrawer open={cartOpen} onOpenChange={setCartOpen} /><WhatsAppWidget /></ModalContext.Provider></PaymentCartContext.Provider>;
+  return <PaymentCartContext.Provider value={paymentCart}><ModalContext.Provider value={setKind}><Header />{children}<Footer /><CouncilModal kind={kind} onClose={() => setKind(null)} /><WhatsAppWidget /></ModalContext.Provider></PaymentCartContext.Provider>;
 }
 
 function WhatsAppWidget() {
@@ -70,7 +95,9 @@ function WhatsAppWidget() {
 }
 
 function Header() {
-  const { itemCount, openCart } = useContext(PaymentCartContext);
+  const { itemCount } = usePaymentCart();
+  const navigate = useNavigate();
+  const openCart = () => navigate({ to: '/cart', search: { reference: undefined } });
   const isHome = useRouterState({ select: state => state.location.pathname === '/' });
   const [scrolled, setScrolled] = useState(false);
   const [mobile, setMobile] = useState(false);
@@ -158,7 +185,7 @@ function Header() {
               <Button ref={accountTrigger} variant="gold" className="hidden shrink-0 rounded-full text-xs min-[981px]:inline-flex" aria-expanded={accountOpen} aria-controls="desktop-account-menu" onClick={() => setAccountOpen(value => !value)}>Login / Register<ChevronDown className="size-3" /></Button>
               {accountOpen && <div id="desktop-account-menu" className="account-dropdown"><AccountMenuOptions onNavigate={() => setAccountOpen(false)} /></div>}
             </div>
-          <CartButton itemCount={itemCount} onClick={openCart} />
+          <CartButton itemCount={itemCount} />
         </div>
         <Button variant="hero" size="icon" className="mobile-toggle border-0" aria-label="Open navigation" onClick={() => setMobile(true)}><Menu /></Button>
       </div>
@@ -176,69 +203,33 @@ function Header() {
         <Button variant="gold" size="lg" className="mt-8 w-full" aria-expanded={accountOpen} aria-controls="mobile-account-menu" onClick={() => setAccountOpen(value => !value)}>Login / Register<ChevronDown className="size-4" /></Button>
         {accountOpen && <div id="mobile-account-menu" className="account-dropdown mobile-account-dropdown"><AccountMenuOptions onNavigate={() => { setAccountOpen(false); setMobile(false); }} /></div>}
       </div>
-      <div className="mobile-cart-action"><CartButton itemCount={itemCount} onClick={() => { setMobile(false); openCart(); }} /></div>
+      <div className="mobile-cart-action"><CartButton itemCount={itemCount} onClick={() => setMobile(false)} /></div>
     </DialogContent></Dialog>
-    {itemCount > 0 && <div className="mobile-cart-float"><CartButton itemCount={itemCount} onClick={openCart} /></div>}
+    {itemCount > 0 && <div className="mobile-cart-float"><CartButton itemCount={itemCount} /></div>}
   </>;
 }
 
-function PaymentMenu({ id, mobile = false, onAdd }: { id: string; mobile?: boolean; onAdd: () => void }) {
-  const { cart, addItem } = useContext(PaymentCartContext);
+function PaymentMenu({ id, mobile = false, onAdd }: { id: string; mobile?: boolean; onAdd: (id: PaymentServiceId) => void }) {
+  const { cart, addItem } = usePaymentCart();
   return <div id={id} className={`payment-menu${mobile ? ' payment-menu-mobile' : ''}`}>
     {paymentServices.map(service => {
       const added = cart.includes(service.id);
       return <article className="payment-service" key={service.id}>
         <h3>{service.name}</h3>
         <p className="payment-service-price">${service.amount}</p>
-        <Button size="sm" variant={added ? 'outline' : 'gold'} disabled={added} onClick={() => { addItem(service.id); onAdd(); }}>{added ? 'Added' : 'Pay this'}</Button>
+        <Button size="sm" variant={added ? 'outline' : 'gold'} disabled={added} onClick={() => { addItem(service.id); onAdd(service.id); }}>{added ? 'Added' : 'Pay this'}</Button>
       </article>;
     })}
   </div>;
 }
 
-function CartButton({ itemCount, onClick }: { itemCount: number; onClick: () => void }) {
-  return <Button variant="ghost" size="icon" className="cart-trigger" aria-label={`Open cart${itemCount ? `, ${itemCount} ${itemCount === 1 ? 'item' : 'items'}` : ', empty'}`} onClick={onClick}>
+function CartButton({ itemCount, onClick }: { itemCount: number; onClick?: () => void }) {
+  return <Button asChild variant="ghost" size="icon" className="cart-trigger">
+    <Link to="/cart" search={{ reference: undefined }} aria-label={`Open cart${itemCount ? `, ${itemCount} ${itemCount === 1 ? 'item' : 'items'}` : ', empty'}`} onClick={onClick}>
     <ShoppingCart aria-hidden="true" />
     {itemCount > 0 && <span className="cart-count" aria-hidden="true">{itemCount}</span>}
+    </Link>
   </Button>;
-}
-
-function CartDrawer({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
-  const { cart, removeItem, subtotal } = useContext(PaymentCartContext);
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('paynow');
-  const items = cart.map(id => paymentServices.find(service => service.id === id)!);
-  return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent className="cart-drawer">
-      <div className="cart-drawer-heading">
-        <div><DialogTitle className="text-xl text-primary">Your cart</DialogTitle><DialogDescription className="mt-2">Review Council services selected for payment.</DialogDescription></div>
-      </div>
-      {items.length === 0 ? <p className="cart-empty">Your cart is empty. Choose a service from Payments to get started.</p> : <>
-        <ul className="cart-items">
-          {items.map(item => <li className="cart-item" key={item.id}>
-            <div><h3>{item.name}</h3><p>${item.amount}</p></div>
-            <Button variant="ghost" size="icon" aria-label={`Remove ${item.name} from cart`} onClick={() => removeItem(item.id)}><Trash2 /></Button>
-          </li>)}
-        </ul>
-        <div className="cart-summary"><span>Subtotal</span><strong>${subtotal}</strong></div>
-        <fieldset className="cart-payment-methods">
-          <legend>Payment methods</legend>
-          <div className="cart-payment-method-list">
-            <label className={`cart-payment-method paynow-method${paymentMethod === 'paynow' ? ' selected' : ''}`}>
-              <input type="radio" name="cart-payment-method" value="paynow" aria-label="Paynow" checked={paymentMethod === 'paynow'} onChange={() => setPaymentMethod('paynow')} />
-              <span className="paynow-mark" aria-hidden="true">P</span>
-              <span className="paynow-wordmark" aria-hidden="true">Paynow</span>
-            </label>
-            <label className={`cart-payment-method bank-account-method${paymentMethod === 'bank-account' ? ' selected' : ''}`}>
-              <input type="radio" name="cart-payment-method" value="bank-account" aria-label="Bank Account" checked={paymentMethod === 'bank-account'} onChange={() => setPaymentMethod('bank-account')} />
-              <Landmark aria-hidden="true" />
-              <span>Bank Account</span>
-            </label>
-          </div>
-        </fieldset>
-        <Button className="w-full cart-checkout" disabled>Checkout</Button>
-      </>}
-    </DialogContent>
-  </Dialog>;
 }
 
 function AccountMenuOptions({ onNavigate }: { onNavigate: () => void }) {

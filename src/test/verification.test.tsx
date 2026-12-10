@@ -1,11 +1,30 @@
-import { describe, expect, it, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, act, cleanup } from '@testing-library/react';
+import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
+import { render, screen, fireEvent, act, cleanup, waitFor } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import { createRouter, createMemoryHistory, RouterProvider } from '@tanstack/react-router';
 import { routeTree } from '@/routeTree.gen';
 import { validateSurgeon } from '@/lib/council';
+import { checkPaynowOrder, initiatePaynowCheckout } from '@/lib/paynow';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
+beforeEach(() => {
+  const values = new Map<string, string>();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: {
+      clear: () => values.clear(),
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => values.delete(key),
+    },
+  });
+  vi.mocked(checkPaynowOrder).mockReset();
+  vi.mocked(initiatePaynowCheckout).mockReset();
+});
+vi.mock('@/lib/paynow', () => ({
+  checkPaynowOrder: vi.fn(),
+  initiatePaynowCheckout: vi.fn(),
+}));
 describe('Surgeon verification safeguards', () => {
   it('requires a surgeon name and permits no registration number', () => {
     expect(validateSurgeon('   ')).toBe('Please enter the surgeon’s full name.');
@@ -34,7 +53,7 @@ describe('Surgeon verification safeguards', () => {
 });
 
 describe('Payments cart', () => {
-  it('adds a service, shows the subtotal, and removes it from the cart', async () => {
+  it('persists selected services on the cart page and removes them', async () => {
     const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/'] }), context: { queryClient: new QueryClient() } });
     await router.load();
     render(<RouterProvider router={router} />);
@@ -51,25 +70,53 @@ describe('Payments cart', () => {
       expect(screen.getByText(amount)).toBeInTheDocument();
     }
     fireEvent.click(screen.getAllByRole('button', { name: 'Pay this' })[0]!);
-    expect(screen.getByRole('heading', { name: 'Your cart' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    const mobileCartButton = document.querySelector('.mobile-cart-float button');
+    expect(await screen.findByRole('heading', { name: 'Your cart' })).toBeInTheDocument();
+    const mobileCartButton = document.querySelector('.mobile-cart-float a');
     expect(mobileCartButton).toHaveAccessibleName('Open cart, 1 item');
-    fireEvent.click(mobileCartButton!);
 
-    expect(screen.getByRole('heading', { name: 'Your cart' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Registration fee' })).toBeInTheDocument();
-    expect(screen.getByRole('dialog', { name: 'Your cart' }).querySelector('.cart-summary strong')).toHaveTextContent('$125');
-    const paynowMethod = screen.getByRole('radio', { name: 'Paynow' });
-    const bankAccountMethod = screen.getByRole('radio', { name: 'Bank Account' });
-    expect(paynowMethod).toBeChecked();
-    fireEvent.click(bankAccountMethod);
-    expect(bankAccountMethod).toBeChecked();
-    expect(paynowMethod).not.toBeChecked();
-    expect(screen.getByRole('button', { name: 'Checkout' })).toBeDisabled();
-    expect(screen.queryByText(/Payments are not available yet/)).not.toBeInTheDocument();
+    expect(screen.getByText('$125 USD')).toBeInTheDocument();
+    await waitFor(() => expect(window.localStorage.getItem('cvsz-payment-cart')).toBe('["registration-fee"]'));
+
+    cleanup();
+    const restoredRouter = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/cart'] }), context: { queryClient: new QueryClient() } });
+    await restoredRouter.load();
+    render(<RouterProvider router={restoredRouter} />);
+    expect(await screen.findByRole('heading', { name: 'Registration fee' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Remove Registration fee from cart' }));
-    expect(screen.getByText(/Your cart is empty/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Your cart is empty' })).toBeInTheDocument();
+  });
+
+  it('shows checkout configuration errors instead of claiming payment succeeded', async () => {
+    vi.mocked(initiatePaynowCheckout).mockRejectedValue(new Error('Paynow checkout is not configured.'));
+    const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/'] }), context: { queryClient: new QueryClient() } });
+    await router.load();
+    render(<RouterProvider router={router} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Payments' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Pay this' })[0]!);
+    await screen.findByLabelText('Email address');
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'client@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue to Paynow' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Paynow checkout is not configured.');
+    expect(initiatePaynowCheckout).toHaveBeenCalledWith({ data: { items: ['registration-fee'], email: 'client@example.com' } });
+  });
+
+  it('shows a verified Paynow payment result for its reference', async () => {
+    vi.mocked(checkPaynowOrder).mockResolvedValue({
+      reference: 'CVSZ-00000000-0000-4000-8000-000000000000',
+      amount: 125,
+      items: ['registration-fee'],
+      status: 'paid',
+    });
+    const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/cart?reference=CVSZ-00000000-0000-4000-8000-000000000000'] }), context: { queryClient: new QueryClient() } });
+    await router.load();
+    render(<RouterProvider router={router} />);
+
+    expect(await screen.findByRole('heading', { name: 'Payment confirmed' })).toBeInTheDocument();
+    expect(screen.getByText('Paynow has confirmed your payment of $125 USD.')).toBeInTheDocument();
+    expect(checkPaynowOrder).toHaveBeenCalledWith({ data: { reference: 'CVSZ-00000000-0000-4000-8000-000000000000' } });
   });
 });
 
