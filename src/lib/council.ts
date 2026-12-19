@@ -3,7 +3,77 @@ import learningImage from '@/assets/news/continuing-education.jpg';
 import oneHealthImage from '@/assets/news/one-health-livestock.jpg';
 
 export const councilName = 'Council of Veterinary Surgeons of Zimbabwe';
-export const verificationUnavailable = 'Live verification is not yet available. Please contact the Council for official confirmation.';
+export const cvszConnectAppUrl = 'https://app.cvsz.co.zw';
+export const verificationUnavailable = 'Live verification is temporarily unavailable. Please contact the Council for official confirmation.';
+
+export interface VerifiedVeterinarian {
+  id: string;
+  full_name: string;
+  registration_number: string;
+  membership_status: 'active';
+  subscription_status: 'paid';
+  photo_path: string | null;
+}
+
+export async function verifyVeterinarian(query: string): Promise<VerifiedVeterinarian[]> {
+  const validation = validateSurgeon(query);
+  if (validation) throw new Error(validation);
+
+  const supabaseUrl = import.meta.env['VITE_SUPABASE_URL'];
+  const anonKey = import.meta.env['VITE_SUPABASE_ANON_KEY'];
+  if (!supabaseUrl || !anonKey) {
+    throw new Error('Live verification is not configured. Please contact the Council for official confirmation.');
+  }
+
+  let endpoint: URL;
+  try {
+    endpoint = new URL('/rest/v1/rpc/verify_veterinarian', supabaseUrl);
+  } catch (error) {
+    throw new Error(verificationUnavailable, { cause: error });
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${anonKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_query: query.trim() }),
+    });
+  } catch (error) {
+    throw new Error(verificationUnavailable, { cause: error });
+  }
+
+  if (!response.ok) throw new Error(verificationUnavailable);
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch (error) {
+    throw new Error(verificationUnavailable, { cause: error });
+  }
+
+  if (!Array.isArray(payload) || !payload.every(isVerifiedVeterinarian)) {
+    throw new Error(verificationUnavailable);
+  }
+  return payload;
+}
+
+function isVerifiedVeterinarian(value: unknown): value is VerifiedVeterinarian {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record['id'] === 'string' &&
+    typeof record['full_name'] === 'string' &&
+    typeof record['registration_number'] === 'string' &&
+    record['membership_status'] === 'active' &&
+    record['subscription_status'] === 'paid' &&
+    (record['photo_path'] === null || typeof record['photo_path'] === 'string')
+  );
+}
 
 export interface CouncilArticle {
   slug: string;
@@ -31,7 +101,7 @@ export const articles: CouncilArticle[] = [
       'The Council of Veterinary Surgeons of Zimbabwe regulates the veterinary profession and maintains a professional register. Registration is an important point of reference for employers, clients and members of the public who need to confirm a surgeon’s professional standing.',
       'For veterinary surgeons, registration connects professional practice with the Council’s standards and accountability processes. For animal owners, checking a surgeon’s status can help them make an informed choice and know where to seek guidance if a concern arises.',
       'Surgeons should contact the Council directly for current information about registration, renewals, eligibility and changes to their details. Requirements and procedures can change, so the Council is the authoritative source for up-to-date guidance.',
-      'The verification form on this website is not connected to a live register. Until live verification is available, contact the Council to confirm a surgeon’s status rather than relying on an online result.',
+      'The verification form checks the Council’s shared register and returns only surgeons with active membership and a current paid subscription. A search with no match does not establish that someone is unregistered; contact the Council for official confirmation.',
     ],
     image: registrationImage,
     imageAlt: 'A veterinarian examines a small white dog with a stethoscope.',
@@ -84,7 +154,7 @@ export const articles: CouncilArticle[] = [
 ];
 
 export function validateSurgeon(name: string) {
-  return name.trim().length > 0 ? null : "Please enter the surgeon’s full name.";
+  return name.trim().length > 0 ? null : "Please enter a vet number, name, or mobile number.";
 }
 export function pageHead(title: string, description: string) {
   const fullTitle = `${title} | CVSZ`;
@@ -94,4 +164,4 @@ export function pageHead(title: string, description: string) {
     { property: 'og:type', content: 'website' }, { name: 'twitter:card', content: 'summary_large_image' },
   ] };
 }
-export const officialNewsUrl = 'https://cvsz.org/index.php/news/';
+export const officialNewsUrl = 'https://cvsz.co.zw/index.php/news/';

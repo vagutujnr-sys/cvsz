@@ -4,7 +4,7 @@ import { ArrowRight, ChevronDown, Menu, LoaderCircle, Mail, Phone, Facebook, Lin
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import crest from "@/assets/cvsz-logo.png";
-import { articles, validateSurgeon, verificationUnavailable } from '@/lib/council';
+import { articles, cvszConnectAppUrl, validateSurgeon, verificationUnavailable, verifyVeterinarian, type VerifiedVeterinarian } from '@/lib/council';
 import { paymentServices, type PaymentServiceId } from '@/lib/payments';
 
 type ModalKind = 'verify' | 'contact' | 'complaint' | null;
@@ -26,20 +26,16 @@ const secondaryNavigation = [
 type PaymentCartContextValue = {
   cart: PaymentServiceId[];
   itemCount: number;
-  subtotal: number;
   persistenceError: string | null;
   addItem: (id: PaymentServiceId) => void;
   removeItem: (id: PaymentServiceId) => void;
-  clearCart: () => void;
 };
 const PaymentCartContext = createContext<PaymentCartContextValue>({
   cart: [],
   itemCount: 0,
-  subtotal: 0,
   persistenceError: null,
   addItem: () => {},
   removeItem: () => {},
-  clearCart: () => {},
 });
 
 export function usePaymentCart() {
@@ -76,16 +72,12 @@ export function CouncilSite({ children }: { children: ReactNode }) {
       setPersistenceError('Your cart cannot be saved in this browser. Keep this page open while you check out.');
     }
   }, [cart, cartReady]);
-  const clearCart = useCallback(() => setCart([]), []);
-  const subtotal = cart.reduce((total, id) => total + paymentServices.find(service => service.id === id)!.amount, 0);
   const paymentCart: PaymentCartContextValue = {
     cart,
     itemCount: cart.length,
-    subtotal,
     persistenceError,
     addItem: id => setCart(current => current.includes(id) ? current : [...current, id]),
     removeItem: id => setCart(current => current.filter(item => item !== id)),
-    clearCart,
   };
   return <PaymentCartContext.Provider value={paymentCart}><ModalContext.Provider value={setKind}><Header />{children}<Footer /><CouncilModal kind={kind} onClose={() => setKind(null)} /><WhatsAppWidget /></ModalContext.Provider></PaymentCartContext.Provider>;
 }
@@ -127,7 +119,7 @@ function Header() {
   return <>
     <div className="top-strip">
       <div className="top-strip-inner">
-        <div className="top-contacts"><a href="mailto:registrar@cvsz.org"><Mail />registrar@cvsz.org</a><a href="tel:+2638644109886"><Phone />+263 8644 109 886</a></div>
+        <div className="top-contacts"><a href="mailto:registrar@cvsz.co.zw"><Mail />registrar@cvsz.co.zw</a><a href="mailto:admin@cvsz.co.zw"><Mail />admin@cvsz.co.zw</a><a href="tel:+2638644109886"><Phone />+263 8644 109 886</a></div>
         <nav className="secondary-nav" aria-label="Secondary navigation">
           {secondaryNavigation.map(item => <Link key={item.to} to={item.to}>{item.name}</Link>)}
         </nav>
@@ -135,7 +127,7 @@ function Header() {
           <span aria-label="Facebook profile link unavailable" title="Official Facebook link not published"><Facebook /></span>
           <span aria-label="LinkedIn profile link unavailable" title="Official LinkedIn link not published"><Linkedin /></span>
           <a href="https://wa.me/263772347291" target="_blank" rel="noreferrer" aria-label="WhatsApp the Council" title="WhatsApp"><MessageCircle /></a>
-          <a href="mailto:registrar@cvsz.org" aria-label="Email the Council" title="Email"><Mail /></a>
+          <a href="mailto:registrar@cvsz.co.zw,admin@cvsz.co.zw" aria-label="Email the Council" title="Email"><Mail /></a>
           <span aria-label="Twitter profile link unavailable" title="Official Twitter link not published"><Twitter /></span>
         </div>
       </div>
@@ -216,8 +208,8 @@ function PaymentMenu({ id, mobile = false, onAdd }: { id: string; mobile?: boole
       const added = cart.includes(service.id);
       return <article className="payment-service" key={service.id}>
         <h3>{service.name}</h3>
-        <p className="payment-service-price">${service.amount}</p>
-        <Button size="sm" variant={added ? 'outline' : 'gold'} disabled={added} onClick={() => { addItem(service.id); onAdd(service.id); }}>{added ? 'Added' : 'Pay this'}</Button>
+        <p className="text-xs text-muted-foreground">Confirm fees in CVSZ Connect</p>
+        <Button size="sm" variant={added ? 'outline' : 'gold'} disabled={added} onClick={() => { addItem(service.id); onAdd(service.id); }}>{added ? 'Added' : 'Add to cart'}</Button>
       </article>;
     })}
   </div>;
@@ -234,7 +226,7 @@ function CartButton({ itemCount, onClick }: { itemCount: number; onClick?: () =>
 
 function AccountMenuOptions({ onNavigate }: { onNavigate: () => void }) {
   return <>
-    <Link to="/vet-account" className="account-option" onClick={onNavigate}><span className="account-option-title">Access Vet Account</span></Link>
+    <a href={cvszConnectAppUrl} className="account-option" onClick={onNavigate}><span className="account-option-title">Create account or sign in</span></a>
     <Link to="/vet-registration" className="account-option" onClick={onNavigate}><span className="account-option-title">Register As A Legal Vet</span><span className="account-option-note">A Registration Fee Will Be Required.</span></Link>
   </>;
 }
@@ -244,37 +236,65 @@ export function PageBanner({ eyebrow, title, description }: { eyebrow: string; t
 }
 
 function CouncilModal({ kind, onClose }: { kind: ModalKind; onClose: () => void }) {
-  const [state, setState] = useState<'form' | 'loading' | 'unavailable'>('form');
+  const [state, setState] = useState<'form' | 'loading' | 'results' | 'not-found' | 'unavailable'>('form');
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { setState('form'); setName(''); setError(null); }, [kind]);
+  const [results, setResults] = useState<VerifiedVeterinarian[]>([]);
+  useEffect(() => { setState('form'); setName(''); setError(null); setResults([]); }, [kind]);
   useEffect(() => {
-    if (state !== 'loading' || !kind) return;
+    if (state !== 'loading' || !kind || kind === 'verify') return;
     const timeout = window.setTimeout(() => setState('unavailable'), 2400);
     return () => window.clearTimeout(timeout);
   }, [state, kind]);
   const verify = kind === 'verify';
   const complaint = kind === 'complaint';
   const title = verify ? 'Verify a Veterinary Surgeon' : complaint ? 'Submit a Complaint' : 'Contact the Council';
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const validation = verify ? validateSurgeon(name) : name.trim() ? null : 'Please enter your full name.';
     if (validation) { setError(validation); return; }
-    setError(null); setState('loading');
+    setError(null);
+    if (verify) {
+      setState('loading');
+      try {
+        const matches = await verifyVeterinarian(name);
+        setResults(matches);
+        setState(matches.length > 0 ? 'results' : 'not-found');
+      } catch (verificationError) {
+        setError(verificationError instanceof Error ? verificationError.message : verificationUnavailable);
+        setState('unavailable');
+      }
+      return;
+    }
+    setState('loading');
   }
   return <Dialog open={kind !== null} onOpenChange={value => { if (!value) onClose(); }}><DialogContent className="max-h-[90svh] w-[calc(100%-32px)] max-w-lg overflow-y-auto p-7 sm:p-9">
     <div className="mb-2 flex size-14 items-center justify-center bg-surface">{verify ? <img src={crest} alt="CVSZ crest" width="48" height="48" className="size-12 object-contain" /> : <Mail className="text-primary" />}</div>
     <DialogTitle className="pr-4 text-2xl leading-8">{title}</DialogTitle>
-    <DialogDescription>{verify ? 'Enter the details of a veterinary surgeon to initiate a verification request.' : 'Share your details and the nature of your enquiry.'}</DialogDescription>
+    <DialogDescription>{verify ? 'Search by vet number, full or partial name, or the mobile number on the register.' : 'Share your details and the nature of your enquiry.'}</DialogDescription>
     {state === 'form' && <form onSubmit={submit}>
-      <label className="form-label" htmlFor="council-name">{verify ? "Surgeon’s Full Name" : 'Your Full Name'} <span className="text-destructive">*</span></label>
-      <input id="council-name" className="form-input" value={name} onChange={e => { setName(e.target.value); setError(null); }} aria-required="true" aria-invalid={!!error} aria-describedby={error ? 'name-error' : undefined} autoComplete={verify ? 'off' : 'name'} placeholder={verify ? 'Enter surgeon’s full name' : 'Enter your full name'} />
+      <label className="form-label" htmlFor="council-name">{verify ? 'Vet Number, Full or Partial Name, or Mobile Number' : 'Your Full Name'} <span className="text-destructive">*</span></label>
+      <input id="council-name" className="form-input" maxLength={120} value={name} onChange={e => { setName(e.target.value); setError(null); }} aria-required="true" aria-invalid={!!error} aria-describedby={error ? 'name-error' : undefined} autoComplete={verify ? 'off' : 'name'} placeholder={verify ? 'e.g. CVSZ/12345, Jane, or mobile number' : 'Enter your full name'} />
       {error && <p id="name-error" role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
-      {verify ? <><label className="form-label" htmlFor="registration-number">Registration Number <span className="font-normal text-muted-foreground">(optional)</span></label><input id="registration-number" className="form-input" placeholder="e.g. registration reference" /></> : <><label className="form-label" htmlFor="enquiry-email">Email Address *</label><input id="enquiry-email" className="form-input" type="email" required autoComplete="email" placeholder="you@example.com" /><label className="form-label" htmlFor="enquiry-message">{complaint ? 'Details of your concern' : 'Your message'} *</label><textarea id="enquiry-message" className="form-input min-h-28" required maxLength={5000} /><p className="mt-3 text-xs leading-5 text-muted-foreground">Online submission is not yet enabled. These details are not saved or sent.</p></>}
+      {!verify && <><label className="form-label" htmlFor="enquiry-email">Email Address *</label><input id="enquiry-email" className="form-input" type="email" required autoComplete="email" placeholder="you@example.com" /><label className="form-label" htmlFor="enquiry-message">{complaint ? 'Details of your concern' : 'Your message'} *</label><textarea id="enquiry-message" className="form-input min-h-28" required maxLength={5000} /><p className="mt-3 text-xs leading-5 text-muted-foreground">Online submission is not yet enabled. These details are not saved or sent.</p></>}
       <Button type="submit" size="lg" className="mt-7 w-full">{verify ? 'Verify Surgeon' : 'Continue'}<ArrowRight /></Button>
     </form>}
     {state === 'loading' && <div role="status" aria-live="polite" className="py-10 text-center"><LoaderCircle className="mx-auto mb-5 size-10 animate-spin text-primary" /><p className="font-medium">{verify ? 'Verifying Vet, Please wait...' : 'Please wait...'}</p></div>}
-    {state === 'unavailable' && <div className="mt-3"><p role="status" className="border-l-2 border-accent bg-surface p-5 text-sm leading-7">{verify ? verificationUnavailable : 'Online submission is not yet enabled. Your information has not been sent or saved. Please contact the Council directly.'}</p><div className="mt-6 flex flex-wrap gap-3"><Button asChild><Link to="/contact" onClick={onClose}>Contact Us<ArrowRight /></Link></Button><Button variant="outline" onClick={onClose}>Close</Button></div></div>}
+    {verify && state === 'results' && <div aria-live="polite" className="mt-5 grid gap-4">
+      <p role="status" className="text-sm leading-6">The following register match(es) have active membership and a current paid subscription:</p>
+      {results.map(veterinarian => <article key={veterinarian.id} className="border border-border bg-surface p-4">
+        <h3 className="font-medium">{veterinarian.full_name}</h3>
+        <p className="mt-1 text-sm text-muted-foreground">Registration number: {veterinarian.registration_number}</p>
+        <p className="mt-2 text-sm font-medium text-primary">Active — subscription current</p>
+      </article>)}
+      <p className="text-xs leading-5 text-muted-foreground">For official confirmation or if you cannot find the person you are checking, contact the Council.</p>
+      <Button variant="outline" onClick={() => { setResults([]); setName(''); setState('form'); }}>Search again</Button>
+    </div>}
+    {verify && state === 'not-found' && <div className="mt-3 grid gap-4">
+      <p role="status" className="border-l-2 border-accent bg-surface p-5 text-sm leading-7">No currently active registration with a current paid subscription matched this search. This does not confirm that the person is unregistered; contact the Council for official confirmation.</p>
+      <div className="flex flex-wrap gap-3"><Button asChild><Link to="/contact" onClick={onClose}>Contact Us<ArrowRight /></Link></Button><Button variant="outline" onClick={() => { setName(''); setState('form'); }}>Search again</Button></div>
+    </div>}
+    {state === 'unavailable' && <div className="mt-3"><p role="status" className="border-l-2 border-accent bg-surface p-5 text-sm leading-7">{verify ? error : 'Online submission is not yet enabled. Your information has not been sent or saved. Please contact the Council directly.'}</p><div className="mt-6 flex flex-wrap gap-3"><Button asChild><Link to="/contact" onClick={onClose}>Contact Us<ArrowRight /></Link></Button><Button variant="outline" onClick={onClose}>Close</Button></div></div>}
   </DialogContent></Dialog>;
 }
 
@@ -283,6 +303,6 @@ function Footer() {
   return <footer className="site-footer"><div className="section-wrap pb-8 pt-16"><div className="grid gap-10 md:grid-cols-[1.6fr_1fr_1fr]">
     <div><Link to="/" className="brand"><img src={crest} alt="Official CVSZ crest" width="150" height="150" /><span className="text-lg font-medium leading-7">Council of Veterinary<br />Surgeons of Zimbabwe</span></Link><p className="mt-6 max-w-sm text-sm leading-7 text-hero-foreground/65">Safeguarding One Health and One Welfare through veterinary regulatory excellence.</p></div>
     <div><h3 className="mb-5 text-sm font-semibold">The Council</h3><div className="grid gap-3">{navigation.filter(n => n.to !== '/').slice(0, 4).map(n => <Link key={n.to} to={n.to} className="footer-link">{n.name}</Link>)}<Link to="/practices" className="footer-link">Veterinary Practices</Link></div></div>
-    <div><h3 className="mb-5 text-sm font-semibold">How can we help?</h3><div className="grid justify-items-start gap-3"><a href="mailto:registrar@cvsz.org" className="footer-link">registrar@cvsz.org</a><a href="tel:+2638644109886" className="footer-link">+263 8644 109 886</a><p className="footer-link leading-6">630 Churchill Avenue, Mt Pleasant<br />Harare, Zimbabwe</p><Link to="/contact" className="footer-link">Contact the Council →</Link><Button variant="link" className="footer-link h-auto p-0" onClick={() => open('verify')}>Verify a Surgeon<ArrowRight /></Button></div></div>
+    <div><h3 className="mb-5 text-sm font-semibold">How can we help?</h3><div className="grid justify-items-start gap-3"><a href="mailto:registrar@cvsz.co.zw" className="footer-link">registrar@cvsz.co.zw</a><a href="mailto:admin@cvsz.co.zw" className="footer-link">admin@cvsz.co.zw</a><a href="tel:+2638644109886" className="footer-link">+263 8644 109 886</a><p className="footer-link leading-6">630 Churchill Avenue, Mt Pleasant<br />Harare, Zimbabwe</p><Link to="/contact" className="footer-link">Contact the Council →</Link><Button variant="link" className="footer-link h-auto p-0" onClick={() => open('verify')}>Verify a Surgeon<ArrowRight /></Button></div></div>
     </div><div className="mt-14 flex flex-wrap items-center justify-between gap-4 border-t border-hero-foreground/15 pt-6 text-[11px] text-hero-foreground/60"><p>© 2026 Council of Veterinary Surgeons of Zimbabwe. All rights reserved.</p><span className="flex items-center gap-2"><span className="size-1.5 rounded-full bg-accent" />Ethics. Trust. Excellence.</span></div></div></footer>;
 }

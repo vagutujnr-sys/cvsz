@@ -1,12 +1,11 @@
 import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, fireEvent, act, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
 import { createRouter, createMemoryHistory, RouterProvider } from '@tanstack/react-router';
 import { routeTree } from '@/routeTree.gen';
-import { validateSurgeon } from '@/lib/council';
-import { checkPaynowOrder, initiatePaynowCheckout } from '@/lib/paynow';
+import { cvszConnectAppUrl, validateSurgeon } from '@/lib/council';
 
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 beforeEach(() => {
   const values = new Map<string, string>();
   Object.defineProperty(window, 'localStorage', {
@@ -18,37 +17,60 @@ beforeEach(() => {
       removeItem: (key: string) => values.delete(key),
     },
   });
-  vi.mocked(checkPaynowOrder).mockReset();
-  vi.mocked(initiatePaynowCheckout).mockReset();
 });
-vi.mock('@/lib/paynow', () => ({
-  checkPaynowOrder: vi.fn(),
-  initiatePaynowCheckout: vi.fn(),
-}));
+
 describe('Surgeon verification safeguards', () => {
-  it('requires a surgeon name and permits no registration number', () => {
-    expect(validateSurgeon('   ')).toBe('Please enter the surgeon’s full name.');
+  it('requires a name or registration number', () => {
+    expect(validateSurgeon('   ')).toBe('Please enter a vet number, name, or mobile number.');
+    expect(validateSurgeon('Test')).toBeNull();
     expect(validateSurgeon('Dr Test Surgeon')).toBeNull();
+    expect(validateSurgeon('CVSZ/12345')).toBeNull();
   });
-  it('never reports a registration result after submitting a name', async () => {
+
+  it('reports only a current, paid register match', async () => {
+    vi.stubEnv('VITE_SUPABASE_URL', 'https://cvsz.supabase.co');
+    vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'public-anon-key');
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify([{
+      id: 'member-1',
+      full_name: 'Dr Test Surgeon',
+      registration_number: 'CVSZ/12345',
+      membership_status: 'active',
+      subscription_status: 'paid',
+      photo_path: null,
+    }]), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
     const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/professions'] }), context: { queryClient: new QueryClient() } });
     await router.load();
     render(<RouterProvider router={router} />);
     expect(screen.getByRole('link', { name: 'CVSZ home' })).toHaveClass('header-crest-contained');
     expect(screen.getByRole('link', { name: 'Chat with the Council on WhatsApp' })).toHaveAttribute('href', 'https://wa.me/263772347291');
     fireEvent.click(screen.getByRole('button', { name: 'Login / Register' }));
-    expect(screen.getByRole('link', { name: 'Access Vet Account' })).toHaveAttribute('href', '/vet-account');
+    expect(screen.getByRole('link', { name: 'Create account or sign in' })).toHaveAttribute('href', cvszConnectAppUrl);
     expect(screen.getByRole('link', { name: /Register As A Legal Vet.*Registration Fee/ })).toHaveAttribute('href', '/vet-registration');
     const trigger = screen.getAllByRole('button', { name: 'Verify a Surgeon' }).at(0);
     if (!trigger) throw new Error('Verification action is missing');
     fireEvent.click(trigger);
     expect(screen.getByRole('img', { name: 'CVSZ crest' })).toHaveAttribute('width', '48');
-    fireEvent.change(screen.getByLabelText(/Surgeon’s Full Name/), { target: { value: 'Dr Test Surgeon' } });
-    vi.useFakeTimers();
+    const verificationField = screen.getByLabelText(/Vet Number, Full or Partial Name, or Mobile Number/);
+    expect(screen.getAllByLabelText(/Vet Number, Full or Partial Name, or Mobile Number/)).toHaveLength(1);
+    fireEvent.change(verificationField, { target: { value: 'Test' } });
     fireEvent.click(screen.getByRole('button', { name: 'Verify Surgeon' }));
-    expect(screen.getByRole('status').textContent).toBe('Verifying Vet, Please wait...');
-    await act(async () => { vi.advanceTimersByTime(2400); });
-    expect(screen.getByRole('status').textContent).toBe('Live verification is not yet available. Please contact the Council for official confirmation.');
+    expect(await screen.findByText(/Registration number: CVSZ\/12345/)).toBeInTheDocument();
+    expect(screen.getByText('Active — subscription current')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      new URL('https://cvsz.supabase.co/rest/v1/rpc/verify_veterinarian'),
+      expect.objectContaining({ body: JSON.stringify({ p_query: 'Test' }) }),
+    );
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Search again' }));
+    fireEvent.change(screen.getByLabelText(/Vet Number, Full or Partial Name, or Mobile Number/), { target: { value: '0771234567' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify Surgeon' }));
+    expect(await screen.findByText(/No currently active registration/)).toHaveTextContent('This does not confirm that the person is unregistered');
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      new URL('https://cvsz.supabase.co/rest/v1/rpc/verify_veterinarian'),
+      expect.objectContaining({ body: JSON.stringify({ p_query: '0771234567' }) }),
+    );
   });
 });
 
@@ -62,20 +84,20 @@ describe('Payments cart', () => {
     expect(screen.getByRole('navigation', { name: 'Secondary navigation' }).querySelector('a[href="/complaints"]')).toBeInTheDocument();
     expect(screen.queryByRole('navigation', { name: 'Main navigation' })?.querySelector('a[href="/complaints"]')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Payments' }));
-    expect(screen.getAllByRole('button', { name: 'Pay this' })).toHaveLength(6);
+    expect(screen.getAllByRole('button', { name: 'Add to cart' })).toHaveLength(6);
     for (const service of ['Registration fee', 'Certificate of registration', 'Annual fee', 'Surgery licencing fee', 'Hospital Licensing fees', 'Letter of Good Standing']) {
       expect(screen.getByRole('heading', { name: service })).toBeInTheDocument();
     }
-    for (const amount of ['$125', '$25', '$150', '$250', '$300', '$75']) {
-      expect(screen.getByText(amount)).toBeInTheDocument();
-    }
-    fireEvent.click(screen.getAllByRole('button', { name: 'Pay this' })[0]!);
+    expect(screen.getAllByText('Confirm fees in CVSZ Connect')).toHaveLength(6);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Add to cart' })[0]!);
     expect(await screen.findByRole('heading', { name: 'Your cart' })).toBeInTheDocument();
     const mobileCartButton = document.querySelector('.mobile-cart-float a');
     expect(mobileCartButton).toHaveAccessibleName('Open cart, 1 item');
 
     expect(screen.getByRole('heading', { name: 'Registration fee' })).toBeInTheDocument();
-    expect(screen.getByText('$125 USD')).toBeInTheDocument();
+    expect(screen.getByText('Confirm current fees in CVSZ Connect')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Create an account and subscribe' })).toHaveAttribute('href', cvszConnectAppUrl);
+    expect(screen.queryByLabelText('Email address')).not.toBeInTheDocument();
     await waitFor(() => expect(window.localStorage.getItem('cvsz-payment-cart')).toBe('["registration-fee"]'));
 
     cleanup();
@@ -86,38 +108,6 @@ describe('Payments cart', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove Registration fee from cart' }));
     expect(screen.getByRole('heading', { name: 'Your cart is empty' })).toBeInTheDocument();
   });
-
-  it('shows checkout configuration errors instead of claiming payment succeeded', async () => {
-    vi.mocked(initiatePaynowCheckout).mockRejectedValue(new Error('Paynow checkout is not configured.'));
-    const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/'] }), context: { queryClient: new QueryClient() } });
-    await router.load();
-    render(<RouterProvider router={router} />);
-
-    fireEvent.click(screen.getByRole('button', { name: 'Payments' }));
-    fireEvent.click(screen.getAllByRole('button', { name: 'Pay this' })[0]!);
-    await screen.findByLabelText('Email address');
-    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'client@example.com' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Continue to Paynow' }));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('Paynow checkout is not configured.');
-    expect(initiatePaynowCheckout).toHaveBeenCalledWith({ data: { items: ['registration-fee'], email: 'client@example.com' } });
-  });
-
-  it('shows a verified Paynow payment result for its reference', async () => {
-    vi.mocked(checkPaynowOrder).mockResolvedValue({
-      reference: 'CVSZ-00000000-0000-4000-8000-000000000000',
-      amount: 125,
-      items: ['registration-fee'],
-      status: 'paid',
-    });
-    const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/cart?reference=CVSZ-00000000-0000-4000-8000-000000000000'] }), context: { queryClient: new QueryClient() } });
-    await router.load();
-    render(<RouterProvider router={router} />);
-
-    expect(await screen.findByRole('heading', { name: 'Payment confirmed' })).toBeInTheDocument();
-    expect(screen.getByText('Paynow has confirmed your payment of $125 USD.')).toBeInTheDocument();
-    expect(checkPaynowOrder).toHaveBeenCalledWith({ data: { reference: 'CVSZ-00000000-0000-4000-8000-000000000000' } });
-  });
 });
 
 describe('Council articles', () => {
@@ -126,10 +116,21 @@ describe('Council articles', () => {
     await router.load();
     render(<RouterProvider router={router} />);
 
-    expect(screen.getByRole('link', { name: 'View official Council news' })).toHaveAttribute('href', 'https://cvsz.org/index.php/news/');
+    expect(screen.getByRole('link', { name: 'View official Council news' })).toHaveAttribute('href', 'https://cvsz.co.zw/index.php/news/');
     expect(screen.queryByText(/sample article|sample educational content/i)).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Why registration with the Council matters' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Keeping veterinary practice current in a changing world' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'One Health: a shared responsibility' })).toBeInTheDocument();
+  });
+});
+
+describe('Council email contacts', () => {
+  it('uses the new Registrar and admin email addresses', async () => {
+    const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: ['/contact'] }), context: { queryClient: new QueryClient() } });
+    await router.load();
+    render(<RouterProvider router={router} />);
+
+    expect(screen.getAllByRole('link', { name: 'registrar@cvsz.co.zw' })[0]).toHaveAttribute('href', 'mailto:registrar@cvsz.co.zw');
+    expect(screen.getAllByRole('link', { name: 'admin@cvsz.co.zw' })[0]).toHaveAttribute('href', 'mailto:admin@cvsz.co.zw');
   });
 });

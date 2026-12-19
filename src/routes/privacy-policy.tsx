@@ -26,9 +26,13 @@ function PrivacyPolicy() {
           Registrar.
         </p>
         <p className="editorial-copy mt-5 max-w-3xl">
-          Online verification and enquiry forms on this website are not
-          connected to a submission service. Details entered into them are not
-          sent or saved. Please do not enter sensitive personal information.
+          Verification searches (vet number, full or partial name, or mobile
+          number) are
+          sent to the Council’s shared register service to check for active
+          memberships with a current paid subscription. This website does not
+          save the search terms. Enquiry and complaint forms are
+          not connected to a submission service; details entered into them are
+          not sent or saved. Please do not enter sensitive personal information.
         </p>
         <p className="editorial-copy mt-5 max-w-3xl">
           This website also loads a third-party live-chat widget from Tawk.to.
